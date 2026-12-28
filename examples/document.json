@@ -1,0 +1,9 @@
+{
+  "name":"Document processing",
+  "tasks":[
+    {"key":"receive","type":"NO_OP"},
+    {"key":"extract","type":"HTTP_REQUEST","integration":"documents","dependsOn":["receive"],"retries":2},
+    {"key":"validate","type":"DELAY","delayMs":1500,"dependsOn":["receive"]},
+    {"key":"publish","type":"HTTP_REQUEST","integration":"retry","retries":3,"dependsOn":["extract","validate"],"source":"extract"}
+  ]
+}

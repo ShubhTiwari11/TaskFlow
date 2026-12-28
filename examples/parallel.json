@@ -1,0 +1,9 @@
+{
+ "name":"Parallel data pipeline",
+ "tasks":[
+  {"key":"ingest","type":"DELAY","delayMs":1500},
+  {"key":"normalize","type":"DELAY","dependsOn":["ingest"],"delayMs":3500},
+  {"key":"index","type":"DELAY","dependsOn":["ingest"],"delayMs":2100},
+  {"key":"merge","type":"JSON_TRANSFORM","operation":"WRAP","dependsOn":["normalize","index"],"source":"normalize"}
+ ]
+}

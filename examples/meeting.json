@@ -1,0 +1,8 @@
+{
+  "name":"Meeting insights",
+  "tasks":[
+    {"key":"transcript","type":"DELAY","delayMs":900},
+    {"key":"actions","type":"HTTP_REQUEST","integration":"meetings","dependsOn":["transcript"]},
+    {"key":"summary","type":"JSON_TRANSFORM","operation":"WRAP","dependsOn":["actions"],"source":"actions"}
+  ]
+}

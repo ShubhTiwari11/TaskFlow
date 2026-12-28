@@ -1,0 +1,43 @@
+name: Verify TaskFlow
+"on": [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: maven
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: ./mvnw -B -ntp verify
+        working-directory: backend
+      - working-directory: frontend
+        run: |
+          npm ci
+          npm run lint
+          npm test
+          npm run build
+          npx playwright install --with-deps chromium
+      - name: Local smoke test
+        run: |
+          ADMIN_TOKEN=$(openssl rand -hex 32)
+          DB_PASSWORD=$(openssl rand -hex 32)
+          echo "::add-mask::$ADMIN_TOKEN"
+          echo "::add-mask::$DB_PASSWORD"
+          export ADMIN_TOKEN DB_PASSWORD
+          docker compose config --quiet
+          docker compose up -d --build
+          curl --retry 30 --retry-connrefused --retry-delay 2 -fsS http://127.0.0.1:8088/actuator/health
+          docker compose run --rm examples
+          TOKEN="$ADMIN_TOKEN" API=http://127.0.0.1:8088/api/v1 node examples/verify.mjs
+          cd frontend
+          UI_URL=http://127.0.0.1:8088 ADMIN_TOKEN="$ADMIN_TOKEN" CHROME_CHANNEL=chromium npm run e2e
