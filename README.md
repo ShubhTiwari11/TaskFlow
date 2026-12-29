@@ -1,10 +1,12 @@
 # TaskFlow
 
-TaskFlow is a self-hosted workflow orchestrator built with Java 21 and PostgreSQL. Define a directed acyclic graph (DAG) in the visual editor or over REST, run independent tasks concurrently, and inspect every attempt.
+[![Verify TaskFlow](https://github.com/ShubhTiwari11/TaskFlow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ShubhTiwari11/TaskFlow/actions/workflows/ci.yml)
 
-The hard part is deciding what can safely run next when two parents finish together, an HTTP request fails, or a worker disappears. TaskFlow persists scheduling decisions in PostgreSQL so another process can resume work without reconstructing an in-memory queue.
+TaskFlow runs workflows whose steps depend on one another. Define a graph in the React editor or over REST. Java workers run independent steps in parallel, and PostgreSQL records which steps can start next.
 
-[Architecture](ARCHITECTURE.md) · [API guide](docs/API.md) · [Benchmarks](BENCHMARKS.md) · [Engineering audit](ENGINEERING_AUDIT.md)
+**What happens if a worker dies?** In a [local test with two JVMs](ENGINEERING_AUDIT.md), one worker was killed mid-task. The other reclaimed the task after its lease expired and finished the second attempt in **27.8 seconds**. The completed branch did not run again. Recovery time depends on lease expiry and the work left to do.
+
+[Run locally](#run-locally) · [Architecture](ARCHITECTURE.md) · [API guide](docs/API.md) · [Benchmarks](BENCHMARKS.md) · [Engineering audit](ENGINEERING_AUDIT.md)
 
 ![TaskFlow dashboard showing execution volume, worker availability and recent workflow runs](docs/screenshots/dashboard.png)
 
@@ -21,31 +23,35 @@ Open [TaskFlow](http://127.0.0.1:8088) and sign in with `ADMIN_TOKEN` from `.env
 
 Open **Executions → Document processing → publish** to see a deliberate HTTP 503 followed by a successful retry. `docker compose down` stops the services and retains the database volume. Keep the same database password when restarting.
 
-**Verification:** the [native setup](docs/LOCAL.md) was tested on macOS with PostgreSQL 17. Docker Compose, Testcontainers and hosted GitHub Actions have not been run in that environment.
+For a setup without Compose, follow the [native setup guide](docs/LOCAL.md). The [CI workflow](.github/workflows/ci.yml) covers backend verification, the frontend build, Docker image startup, example workflows and browser tests.
 
 ## Architecture
 
+**Example workflow** · [Open the definition](examples/document.json)
+
 ```mermaid
 flowchart LR
-  UI[React dashboard] --> API
-  Client[External application] --> API
-  subgraph JVM[Spring Boot application]
-    API[REST API] --> DAG[DAG validation]
-    Dispatcher --> Pool[Bounded executor]
-    Pool --> Handlers[Task handlers]
-  end
-  API <--> DB[(PostgreSQL)]
-  Dispatcher <-->|Claim and renew| DB
-  Pool -->|Record attempt outcome| DB
-  Handlers -->|POST| Service[Approved HTTP service]
+  R[Receive] --> E[Extract]
+  R --> V[Validate]
+  E --> P[Publish]
+  V --> P
 ```
 
-- **Backend:** Java 21, Spring Boot MVC, Security, Data JPA, JDBC, Flyway, PostgreSQL, OpenAPI and Maven Wrapper.
-- **Dashboard:** React, TypeScript, Vite, React Flow, TanStack Query, Tailwind CSS and Recharts.
+The API checks the graph and saves the run in PostgreSQL. Each JVM polls the same database for ready tasks. That keeps the queue and the run history together, at the cost of polling delay and database contention.
 
-In the [document DAG](examples/document.json), `receive` unlocks `extract` and `validate`. They can run together. `publish` waits for both but takes its input from `extract`. Kahn’s algorithm rejects cycles before a definition is stored.
+- **Backend** · Java 21, Spring Boot MVC, Security, Data JPA, JDBC, Flyway, PostgreSQL, OpenAPI and Maven Wrapper.
+- **Dashboard** · React, TypeScript, Vite, React Flow, TanStack Query, Tailwind CSS and Recharts.
 
-Workers claim ready tasks with `FOR UPDATE SKIP LOCKED` and commit before running handlers. A short lock on the workflow run serializes parent completions. Retryable failures use exponential backoff with jitter. If a lease expires, another worker can retry within the attempt budget. Attempt numbers fence stale results; external systems must deduplicate side effects.
+In the [document DAG](examples/document.json), `receive` unlocks `extract` and `validate`. They can run together. `publish` waits for both but takes its input from `extract`. [Kahn’s algorithm](backend/src/main/java/io/taskflow/domain/Workflow.java) rejects cycles before storage. The [validation suite](backend/src/test/java/io/taskflow/domain/WorkflowTest.java) checks a chain of 10,000 tasks. That test measures correctness of the ordering, not execution capacity.
+
+[Workers](backend/src/main/java/io/taskflow/QueueStore.java) claim ready tasks with `FOR UPDATE SKIP LOCKED` and commit before running handlers. A short lock on the workflow run serializes parent completions. Retryable failures use exponential backoff with jitter. If a lease expires, another worker can retry within the attempt budget. The database rejects stale results using attempt numbers. An HTTP request can still reach a destination twice, so the receiver must deduplicate side effects.
+
+### Where to look in the code
+
+- [Dispatcher](backend/src/main/java/io/taskflow/Dispatcher.java) limits concurrent work and renews 20-second leases.
+- [Flyway migration](backend/src/main/resources/db/migration/V1__engine.sql) defines the tables and indexes for run state. See the [database guide](docs/DATABASE.md).
+- [Workflow editor](frontend/src/graph.tsx) and [browser tests](frontend/e2e/workflow.spec.ts) show how a definition moves from the canvas to an execution.
+- [Compose configuration](compose.yaml) binds the dashboard to loopback. Set `APP_PORT` to change the host port and `APPROVED_URLS` to allow specific external destinations. Keep `ADMIN_TOKEN` and `DB_PASSWORD` private.
 
 ## Screenshots
 
@@ -70,7 +76,7 @@ curl -fsS http://127.0.0.1:8088/api/v1/executions \
 
 Set the three shell variables first. Reuse `REQUEST_ID` only when retrying the same submission. Poll `GET /executions/{id}` for progress. See the [standalone Node client and receiver](integrations/briefing/README.md), [complete curl example](docs/API.md) and [Swagger UI](http://127.0.0.1:8088/swagger-ui/index.html).
 
-## Verified performance
+## Local benchmarks
 
 Mean workflow latency on an Apple M1 with 8 GiB RAM. Each configuration ran the same four independent tasks, with five warm-ups and 30 measured runs.
 
